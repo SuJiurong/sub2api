@@ -1,7 +1,7 @@
 name: Publish Responses 0.2.28.1
 on:
   push:
-    tags: ['responses-0.2.28.1']
+    tags: ['build-responses-0.2.28.1']
 permissions: {}
 concurrency: responses-0.2.28.1
 env:
