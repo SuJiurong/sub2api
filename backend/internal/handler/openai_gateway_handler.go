@@ -551,6 +551,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqStream := ingressFields.Stream
+	if reqStream && !legacyCompact && !nativeV2 && isBareOpenAIResponsesPath(c) && h.cfg != nil {
+		service.SampleResponsesHTTP(c, requestStart, h.cfg.Gateway.ResponsesHTTPSamplePercent)
+	}
 	if _, err := service.ValidateOpenAIServiceTierResult(ingressFields.ServiceTier); err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
