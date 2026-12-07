@@ -1,0 +1,31 @@
+name: Verify published Responses 0.2.28.1
+on:
+  push:
+    tags: ['verify-responses-0.2.28.1']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository_id == '1486631343' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      IMAGE: ghcr.io/sujiurong/sub2api-responses
+      VERSION: v0.2.28-responses.1
+      DIGEST: sha256:511433e96eb28c806c208c9222641499ecea00ef0a95cc5c01bc89aa76c6ab1d
+      SOURCE: 3860dcdc774e85e6d151cbca0ed5741a75f1e8f9
+    steps:
+      - name: Pull anonymously, verify tag and digest, and run the entrypoint offline
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > tag.json
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" > digest.json
+          cmp tag.json digest.json
+          test "sha256:$(sha256sum digest.json | cut -d' ' -f1)" = "$DIGEST"
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          docker image inspect "$IMAGE@$DIGEST" | jq -e --arg source "$SOURCE" --arg version "$VERSION" '
+            .[0] | .Os == "linux" and .Architecture == "amd64" and
+            .Config.Labels["org.opencontainers.image.revision"] == $source and
+            .Config.Labels["org.opencontainers.image.version"] == $version and
+            .Config.Entrypoint == ["/app/docker-entrypoint.sh"] and .Config.Cmd == ["/app/sub2api"]'
+          docker run --rm --network none --read-only --tmpfs /app/data "$IMAGE@$DIGEST" --version 2>&1 |
+            grep -F "Sub2API ${VERSION#v} (commit: $SOURCE,"
