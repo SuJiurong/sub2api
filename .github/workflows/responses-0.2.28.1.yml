@@ -1,16 +1,17 @@
 name: Publish Responses 0.2.28.1
 on:
   push:
-    tags: ['build-responses-0.2.28.1']
+    tags: ['build-responses-0.2.28.1', 'recheck-responses-0.2.28.1']
 permissions: {}
 concurrency: responses-0.2.28.1
 env:
   SOURCE: 3860dcdc774e85e6d151cbca0ed5741a75f1e8f9
   IMAGE: ghcr.io/sujiurong/sub2api-responses
   VERSION: v0.2.28-responses.1
+  RELEASE_DIGEST: sha256:511433e96eb28c806c208c9222641499ecea00ef0a95cc5c01bc89aa76c6ab1d
 jobs:
   build:
-    if: github.repository_id == '1486631343' && github.event.created
+    if: github.repository_id == '1486631343' && github.event.created && github.ref_name == 'build-responses-0.2.28.1'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -68,8 +69,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       packages: write
-    outputs:
-      digest: ${{ steps.verify.outputs.digest }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -99,29 +98,45 @@ jobs:
           printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           if docker manifest inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then echo 'Tag already exists'; exit 1; fi
           docker push "$IMAGE:$VERSION"
+  verify:
+    needs: [build, publish]
+    if: >-
+      always() && !cancelled() && github.repository_id == '1486631343' && github.event.created &&
+      ((github.ref_name == 'build-responses-0.2.28.1' && needs.publish.result == 'success') ||
+       (github.ref_name == 'recheck-responses-0.2.28.1' && needs.build.result == 'skipped' && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
       - id: verify
         name: Verify registry bytes and run by digest
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > by-tag.json
-          digest=sha256:$(sha256sum by-tag.json | cut -d' ' -f1)
-          docker buildx imagetools inspect --raw "$IMAGE@$digest" > by-digest.json
+          echo "${RELEASE_DIGEST#sha256:}  by-tag.json" | sha256sum -c
+          docker buildx imagetools inspect --raw "$IMAGE@$RELEASE_DIGEST" > by-digest.json
           cmp by-tag.json by-digest.json
-          jq -e '.schemaVersion == 2 and (.layers | length > 0)' by-tag.json
-          docker pull --platform linux/amd64 "$IMAGE@$digest"
-          config=$(jq -r '.config.digest' by-tag.json)
-          docker image inspect "$IMAGE@$digest" | jq -e --arg config "$config" --arg source "$SOURCE" --arg version "$VERSION" '
-            .[0] | .Id == $config and .Os == "linux" and .Architecture == "amd64" and
-            .Config.Labels["org.opencontainers.image.revision"] == $source and
-            .Config.Labels["org.opencontainers.image.version"] == $version and
-            .Config.Entrypoint == ["/app/docker-entrypoint.sh"] and .Config.Cmd == ["/app/sub2api"]'
-          docker run --rm --network none --read-only --user 1000:1000 --entrypoint /app/sub2api "$IMAGE@$digest" --version 2>&1 | grep -F "$SOURCE"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "\`$IMAGE@$digest\` linux/amd64" >> "$GITHUB_STEP_SUMMARY"
+          jq -e '.schemaVersion == 2 and (.layers | length > 0) and (.config.digest | test("^sha256:[0-9a-f]{64}$"))' by-digest.json
+          config_digest=$(jq -r '.config.digest' by-digest.json)
+          repo=${IMAGE#ghcr.io/}
+          pull_token=$(curl -fsS --get --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repo:pull" https://ghcr.io/token | jq -er '.token')
+          curl -fsSL --retry 3 -H "Authorization: Bearer $pull_token" "https://ghcr.io/v2/$repo/blobs/$config_digest" -o config.json
+          echo "${config_digest#sha256:}  config.json" | sha256sum -c
+          jq -e --arg source "$SOURCE" --arg version "$VERSION" '
+            .os == "linux" and .architecture == "amd64" and
+            .config.Labels["org.opencontainers.image.revision"] == $source and
+            .config.Labels["org.opencontainers.image.version"] == $version and
+            .config.Entrypoint == ["/app/docker-entrypoint.sh"] and .config.Cmd == ["/app/sub2api"]' config.json
+          docker pull --platform linux/amd64 "$IMAGE@$RELEASE_DIGEST"
+          docker image inspect --format 'Local image ID: {{.Id}}' "$IMAGE@$RELEASE_DIGEST"
+          echo "Registry config digest: $config_digest"
+          docker run --rm --network none --read-only --tmpfs /app/data "$IMAGE@$RELEASE_DIGEST" --version 2>&1 |
+            grep -F "Sub2API ${VERSION#v} (commit: $SOURCE,"
+          echo "\`$IMAGE@$RELEASE_DIGEST\` linux/amd64" >> "$GITHUB_STEP_SUMMARY"
   receipt:
-    needs: publish
-    name: linux/amd64 ${{ needs.publish.outputs.digest }}
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    name: linux/amd64 verified
     runs-on: ubuntu-latest
     steps:
       - run: echo 'Verified the published manifest, image config and executable.'
