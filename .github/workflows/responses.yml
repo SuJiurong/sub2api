@@ -1,0 +1,177 @@
+name: Responses 正式版跟随发布
+on:
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 官方正式 tag，留空选最早待发布版本
+        type: string
+        required: false
+permissions: {}
+concurrency:
+  group: responses-stable-release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/sujiurong/sub2api-responses
+jobs:
+  prepare:
+    if: github.repository_id == '1486631343' && github.ref == 'refs/heads/automation/responses'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.refs.outputs.version }}
+      source: ${{ steps.refs.outputs.source }}
+      upstream: ${{ steps.refs.outputs.upstream }}
+      existing: ${{ steps.refs.outputs.existing }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git --hostname github.com
+          cd "$(mktemp -d)"
+          python3 "$GITHUB_WORKSPACE/release.py" prepare
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.source != '' && needs.prepare.outputs.existing == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SOURCE: ${{ needs.prepare.outputs.source }}
+    steps:
+      - run: |
+          git init -q
+          git fetch -q --depth=1 https://github.com/SuJiurong/sub2api.git "$SOURCE"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - run: make -C backend test-unit
+      - run: make -C backend test-integration
+  build:
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      SOURCE: ${{ needs.prepare.outputs.source }}
+      UPSTREAM: ${{ needs.prepare.outputs.upstream }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - id: image
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --depth=1 https://github.com/SuJiurong/sub2api.git "$SOURCE"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE"
+          ctx=$(mktemp -d)
+          git archive "$SOURCE" Dockerfile .dockerignore backend frontend docs/legal deploy/docker-entrypoint.sh | tar -x -C "$ctx"
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --build-arg GOPROXY=https://proxy.golang.org,direct --build-arg GOSUMDB=sum.golang.org \
+            --build-arg "VERSION=${VERSION#v}" --build-arg "COMMIT=$SOURCE" --build-arg "DATE=$(git show -s --format=%cI "$SOURCE")" \
+            --label "org.opencontainers.image.source=https://github.com/SuJiurong/sub2api" \
+            --label "org.opencontainers.image.revision=$SOURCE" --label "org.opencontainers.image.version=$VERSION" \
+            --label "io.sub2api.upstream=$UPSTREAM" --output "type=oci,dest=$RUNNER_TEMP/image.tar" "$ctx"
+          skopeo inspect --raw "oci-archive:$RUNNER_TEMP/image.tar" > "$RUNNER_TEMP/raw"
+          jq -e '.schemaVersion == 2 and (.layers|length)>0' "$RUNNER_TEMP/raw"
+          digest="sha256:$(sha256sum "$RUNNER_TEMP/raw" | cut -d' ' -f1)"
+          skopeo copy "oci-archive:$RUNNER_TEMP/image.tar" docker-daemon:local/responses:check
+          docker image inspect local/responses:check | jq -e '.[0] | .Os=="linux" and .Architecture=="amd64" and .Config.Entrypoint==["/app/docker-entrypoint.sh"] and .Config.Cmd==["/app/sub2api"]'
+          docker run --rm --network none --read-only --tmpfs /app/data local/responses:check --version 2>&1 | grep -F "Sub2API ${VERSION#v} (commit: $SOURCE,"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  stage:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      packages: write
+    env:
+      SOURCE: ${{ needs.prepare.outputs.source }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: oci-${{ github.run_id }}-${{ github.run_attempt }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $SOURCE =~ ^[a-f0-9]{40}$ && $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+          skopeo inspect --raw oci-archive:image.tar | sha256sum | grep -Fx "${DIGEST#sha256:}  -"
+          printf %s "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          skopeo list-tags "docker://$IMAGE" | jq -e --arg ref "sha-$SOURCE" '(.Tags|index($ref)) == null'
+          skopeo copy --preserve-digests oci-archive:image.tar "docker://$IMAGE:sha-$SOURCE"
+  verify:
+    needs: [prepare, build, stage]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.source != '' &&
+      (needs.stage.result == 'success' || needs.prepare.outputs.existing != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE: ${{ needs.prepare.outputs.source }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      UPSTREAM: ${{ needs.prepare.outputs.upstream }}
+      DIGEST: ${{ needs.prepare.outputs.existing || needs.build.outputs.digest }}
+    steps:
+      - run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+          skopeo inspect --raw "docker://$IMAGE:sha-$SOURCE" > by-sha
+          skopeo inspect --raw "docker://$IMAGE@$DIGEST" > by-digest
+          cmp by-sha by-digest
+          echo "${DIGEST#sha256:}  by-digest" | sha256sum -c
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          docker image inspect "$IMAGE@$DIGEST" | jq -e --arg version "$VERSION" --arg src "$SOURCE" --arg up "$UPSTREAM" '
+            .[0] | .Os=="linux" and .Architecture=="amd64" and .Config.Entrypoint==["/app/docker-entrypoint.sh"] and
+            .Config.Cmd==["/app/sub2api"] and .Config.Labels["org.opencontainers.image.revision"]==$src and
+            .Config.Labels["org.opencontainers.image.version"]==$version and .Config.Labels["io.sub2api.upstream"]==$up'
+          docker run --rm --network none --read-only --tmpfs /app/data "$IMAGE@$DIGEST" --version 2>&1 |
+            grep -F "Sub2API ${VERSION#v} (commit: $SOURCE,"
+  publish:
+    needs: [prepare, build, verify]
+    if: '!cancelled() && needs.verify.result == ''success'''
+    permissions:
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE: ${{ needs.prepare.outputs.source }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DIGEST: ${{ needs.prepare.outputs.existing || needs.build.outputs.digest }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $SOURCE =~ ^[a-f0-9]{40}$ && $DIGEST =~ ^sha256:[a-f0-9]{64}$ && $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+-responses\.[0-9]+$ ]]
+          printf %s "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          skopeo list-tags "docker://$IMAGE" > tags.json
+          if jq -e --arg ref "$VERSION" '.Tags|index($ref) != null' tags.json >/dev/null; then
+            echo "版本标签已存在，核验原摘要"
+          else
+            skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$VERSION"
+          fi
+          for ref in "$IMAGE:$VERSION" "$IMAGE:sha-$SOURCE" "$IMAGE@$DIGEST"; do
+            skopeo inspect --raw "docker://$ref" | sha256sum | grep -Fx "${DIGEST#sha256:}  -"
+          done
+          printf '%s\n' "$VERSION · $SOURCE · linux/amd64" "\`$IMAGE@$DIGEST\`" | tee -a "$GITHUB_STEP_SUMMARY"

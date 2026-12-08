@@ -1,0 +1,117 @@
+diff --git a/backend/internal/service/openai_codex_transform.go b/backend/internal/service/openai_codex_transform.go
+index 27062cda6bb800bcdf9c5ed7807e6922ed4e398b..ee01ad303b940ce9e1c6d4d9b22f918d6f9c2393 100644
+--- a/backend/internal/service/openai_codex_transform.go
++++ b/backend/internal/service/openai_codex_transform.go
+@@ -96,6 +96,7 @@ type codexTransformResult struct {
+ }
+ 
+ type codexOAuthTransformOptions struct {
++	CacheablePrefix                     bool
+ 	IsCodexCLI                          bool
+ 	IsCompact                           bool
+ 	SkipDefaultInstructions             bool
+@@ -306,12 +307,16 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
+ 	// callers must also keep the guidance in input as developer (notably
+ 	// Responses JSON object mode), while Chat Completions compatibility can
+ 	// omit text-only messages after promoting them losslessly.
+-	if extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
++	if opts.CacheablePrefix {
++		if applyResponsesDeveloperPrefix(reqBody, normalizedModel) {
++			result.Modified = true
++		}
++	} else if extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
+ 		result.Modified = true
+ 	}
+ 
+ 	// instructions 处理逻辑：根据是否是 Codex CLI 分别调用不同方法
+-	if !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
++	if !opts.CacheablePrefix && !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
+ 		result.Modified = true
+ 	}
+ 	if isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
+diff --git a/backend/internal/service/openai_gateway_forward.go b/backend/internal/service/openai_gateway_forward.go
+index fcca7dd1c6eeb3a50bcc6046660039116f1255e1..04194d46af114b89f9ba76cd04f5f13a96ab4919 100644
+--- a/backend/internal/service/openai_gateway_forward.go
++++ b/backend/internal/service/openai_gateway_forward.go
+@@ -432,7 +432,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
+ 		}
+ 	}
+ 	instructionsEmpty := requestView.InstructionsEmpty
+-	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses {
++	cacheablePrefix := account.IsOpenAIOAuth() && account.UsesOpenAICodexProtocol() && openai.GPT62ModelID(upstreamModel) != "" &&
++		GetOpenAIClientTransport(c) == OpenAIClientTransportHTTP && !isCompactRequest &&
++		!IsOpenAINativeCompactionV2(c) && !compatMessagesBridge && !nativeCNResponses &&
++		(!requestView.HasInstructions || strings.HasPrefix(requestView.InstructionsRaw, `"`))
++	if instructionsEmpty && !cacheablePrefix && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses {
+ 		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
+ 	}
+ 	if billingModel != requestedModel {
+@@ -564,6 +568,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
+ 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
+ 				IsCodexCLI:                          isCodexCLI,
+ 				IsCompact:                           isCompactRequest,
++				CacheablePrefix:                     cacheablePrefix,
+ 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
+ 				ResponsesLite:                       responsesLite,
+ 			})
+diff --git a/backend/internal/service/openai_responses_prefix.go b/backend/internal/service/openai_responses_prefix.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..17065432e03a8e84bccc3c1f423c2dfe201ab65e
+--- /dev/null
++++ b/backend/internal/service/openai_responses_prefix.go
+@@ -0,0 +1,55 @@
++package service
++
++import "strings"
++
++func applyResponsesDeveloperPrefix(body map[string]any, model string) bool {
++	input, _ := body["input"].([]any)
++	changed := false
++	for _, value := range input {
++		if item, ok := value.(map[string]any); ok && item["role"] == "system" {
++			item["role"] = "developer"
++			changed = true
++		}
++	}
++	if !isInstructionsEmpty(body) {
++		return changed
++	}
++	if raw, exists := body["instructions"]; exists {
++		if _, ok := raw.(string); !ok {
++			return changed
++		}
++	}
++	offset := 0
++	for offset < len(input) {
++		item, _ := input[offset].(map[string]any)
++		if item["role"] != "developer" {
++			break
++		}
++		if item["type"] == "additional_tools" {
++			if _, ok := item["tools"].([]any); ok {
++				offset++
++				continue
++			}
++		}
++		if item["type"] == nil || item["type"] == "message" {
++			if text, ok := extractLosslessTextFromContent(item["content"]); ok && strings.TrimSpace(text) != "" {
++				return changed
++			}
++		}
++		break
++	}
++	switch value := body["input"].(type) {
++	case string:
++		input = []any{map[string]any{"role": "user", "type": "message", "content": value}}
++	case nil, []any:
++	default:
++		return changed
++	}
++	prefix := map[string]any{"type": "message", "role": "developer", "content": defaultCodexSynthInstructions(model)}
++	withPrefix := make([]any, 0, len(input)+1)
++	withPrefix = append(withPrefix, input[:offset]...)
++	withPrefix = append(withPrefix, prefix)
++	body["input"] = append(withPrefix, input[offset:]...)
++	body["instructions"] = ""
++	return true
++}

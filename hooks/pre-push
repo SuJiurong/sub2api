@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+while read -r localref localsha remoteref oldsha; do
+  case "$remoteref" in refs/heads/patched/v*-responses.*) ;; *) exit 1;; esac
+  test "$oldsha" = 0000000000000000000000000000000000000000 || exit 1
+done
