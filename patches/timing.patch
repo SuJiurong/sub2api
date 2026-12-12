@@ -29,7 +29,7 @@ index 83e6386d27bb6d540fc2cebb652fcc7a41554922..8e99ef68dc839fc801aaf0b35c287f57
  		return fmt.Errorf("gateway.stream_keepalive_interval must be non-negative")
  	}
 diff --git a/backend/internal/handler/openai_gateway_handler.go b/backend/internal/handler/openai_gateway_handler.go
-index bc143039f2a7a1f56da3d208c99d868ed7886900..229be5084c4a6a9e47cc83fa9aa51dfb9ab7c459 100644
+index fca729fb5f45fafbbc6bcb0bd49b431bb81e4e59..6a866587eed69aa3dc4454f40ca33ee924cce6c2 100644
 --- a/backend/internal/handler/openai_gateway_handler.go
 +++ b/backend/internal/handler/openai_gateway_handler.go
 @@ -551,6 +551,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
@@ -43,10 +43,10 @@ index bc143039f2a7a1f56da3d208c99d868ed7886900..229be5084c4a6a9e47cc83fa9aa51dfb
  		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
  		return
 diff --git a/backend/internal/service/openai_gateway_forward.go b/backend/internal/service/openai_gateway_forward.go
-index 04194d46af114b89f9ba76cd04f5f13a96ab4919..59af80e308fa1334bd7043bc6cbdb6bf05f51310 100644
+index 69a6fe204835397598ae232f692cb1d99e51d89a..6b2ebd469b9c51fc5064e92fa300b74fe87190d9 100644
 --- a/backend/internal/service/openai_gateway_forward.go
 +++ b/backend/internal/service/openai_gateway_forward.go
-@@ -1128,9 +1128,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
+@@ -1159,9 +1159,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
  		// retry below can prove this attempt wrote nothing (keepalive comments are
  		// excluded, matching the first-output failover accounting).
  		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
@@ -59,7 +59,7 @@ index 04194d46af114b89f9ba76cd04f5f13a96ab4919..59af80e308fa1334bd7043bc6cbdb6bf
  			if resp != nil && resp.Body != nil {
  				_ = resp.Body.Close()
  			}
-@@ -1301,7 +1304,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
+@@ -1332,7 +1335,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
  		searchCount := 0
  		var imageOutputSizes []string
  		if reqStream {
@@ -70,10 +70,10 @@ index 04194d46af114b89f9ba76cd04f5f13a96ab4919..59af80e308fa1334bd7043bc6cbdb6bf
  				// #8933: the upstream stream was reset after the connection was
  				// established but before any byte reached the client. Replay once on
 diff --git a/backend/internal/service/openai_gateway_passthrough.go b/backend/internal/service/openai_gateway_passthrough.go
-index a111e2fa3ace96ee3f9f12040eebe90491141244..b3a76108b02dfb12ceed53f17e04d342123ec00b 100644
+index 8a1fdb3043a910ba647fddb1ad48fda0dfed2fbd..1ba9db1d282de52dea48a0dde88596f790b9193a 100644
 --- a/backend/internal/service/openai_gateway_passthrough.go
 +++ b/backend/internal/service/openai_gateway_passthrough.go
-@@ -374,7 +374,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
+@@ -383,7 +383,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
  		}
  
  		upstreamStart := time.Now()
@@ -83,17 +83,17 @@ index a111e2fa3ace96ee3f9f12040eebe90491141244..b3a76108b02dfb12ceed53f17e04d342
  		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
  		if err != nil {
  			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
-@@ -445,7 +447,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
+@@ -454,7 +456,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
  		}
  
  		if reqStream {
--			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, upstreamPassthroughModel)
-+			result, handleErr := s.handleStreamingResponsePassthrough(timing.streamContext(ctx), resp, c, account, startTime, reqModel, upstreamPassthroughModel)
+-			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
++			result, handleErr := s.handleStreamingResponsePassthrough(timing.streamContext(ctx), resp, c, account, startTime, reqModel, actualModel)
 +			timing.streamEnd(handleErr)
  			if handleErr != nil {
  				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
  					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
-@@ -2211,6 +2214,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
+@@ -2220,6 +2223,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
  	originalModel string,
  	mappedModel string,
  ) (*openaiStreamingResultPassthrough, error) {
@@ -101,7 +101,7 @@ index a111e2fa3ace96ee3f9f12040eebe90491141244..b3a76108b02dfb12ceed53f17e04d342
  	observer := upstreamResponseModelObserverFromContext(c)
  	if observer == nil {
  		observer = beginUpstreamResponseModelObservation(c)
-@@ -2384,6 +2388,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
+@@ -2393,6 +2397,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
  			dataBytes := []byte(data)
  			trimmedData := strings.TrimSpace(data)
  			rawEventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)

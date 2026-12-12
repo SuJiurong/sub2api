@@ -12,8 +12,8 @@ UPSTREAM = "Wei-Shaw/sub2api"
 FORK = "SuJiurong/sub2api"
 IMAGE = "sujiurong/sub2api-responses"
 POLICY = "automation/responses"
-BASE = "aa5d53fe81509314f371d53e3b3aa6495ac88b00"
-FLOOR = (0, 2, 28)
+BASE = "b0d97176144fddc6e860a011bb43e10397650165"
+FLOOR = (0, 2, 29)
 EDITION = "2"
 ROOT = Path(__file__).resolve().parent
 SHA = re.compile("[a-f0-9]{40}")
@@ -67,9 +67,11 @@ def prepare():
     main = remote(UPSTREAM, "refs/heads/main")
     require(main and SHA.fullmatch(main), "Missing upstream main")
     if remote(FORK, "refs/heads/main") != main:
-        api(f"repos/{FORK}/git/refs/heads/main", "-X", "PATCH", "-f", f"sha={main}", "-F", "force=false")
-    require(remote(FORK, "refs/heads/main") == main, "Fast-forward sync failed")
-    print("main", main, flush=True)
+        try:
+            api(f"repos/{FORK}/git/refs/heads/main", "-X", "PATCH", "-f", f"sha={main}", "-F", "force=false")
+        except subprocess.CalledProcessError:
+            print("::warning::GITHUB_TOKEN 无法快进 fork main（官方提交含 workflow 变更时需要 workflows 权限），继续按官方 tag 发布", flush=True)
+    print("main", main, "fork", remote(FORK, "refs/heads/main"), flush=True)
     manual = os.environ.get("INPUT_TAG", "")
     if manual:
         require(TAG.fullmatch(manual), "Expected stable vX.Y.Z")

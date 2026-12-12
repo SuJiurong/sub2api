@@ -1,8 +1,8 @@
 diff --git a/backend/internal/service/openai_codex_transform.go b/backend/internal/service/openai_codex_transform.go
-index 27062cda6bb800bcdf9c5ed7807e6922ed4e398b..ee01ad303b940ce9e1c6d4d9b22f918d6f9c2393 100644
+index 407a2d317015caddd8fc870fc12cfed409b1254b..d0719cc827f14d0c57fdedd6da30981f7e8cc44c 100644
 --- a/backend/internal/service/openai_codex_transform.go
 +++ b/backend/internal/service/openai_codex_transform.go
-@@ -96,6 +96,7 @@ type codexTransformResult struct {
+@@ -98,6 +98,7 @@ type codexTransformResult struct {
  }
  
  type codexOAuthTransformOptions struct {
@@ -10,7 +10,7 @@ index 27062cda6bb800bcdf9c5ed7807e6922ed4e398b..ee01ad303b940ce9e1c6d4d9b22f918d
  	IsCodexCLI                          bool
  	IsCompact                           bool
  	SkipDefaultInstructions             bool
-@@ -306,12 +307,16 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
+@@ -308,12 +309,16 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
  	// callers must also keep the guidance in input as developer (notably
  	// Responses JSON object mode), while Chat Completions compatibility can
  	// omit text-only messages after promoting them losslessly.
@@ -30,10 +30,10 @@ index 27062cda6bb800bcdf9c5ed7807e6922ed4e398b..ee01ad303b940ce9e1c6d4d9b22f918d
  	}
  	if isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
 diff --git a/backend/internal/service/openai_gateway_forward.go b/backend/internal/service/openai_gateway_forward.go
-index fcca7dd1c6eeb3a50bcc6046660039116f1255e1..04194d46af114b89f9ba76cd04f5f13a96ab4919 100644
+index 518091a9a0b31f18394b51cd2fd539564d239121..69a6fe204835397598ae232f692cb1d99e51d89a 100644
 --- a/backend/internal/service/openai_gateway_forward.go
 +++ b/backend/internal/service/openai_gateway_forward.go
-@@ -432,7 +432,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
+@@ -453,7 +453,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
  		}
  	}
  	instructionsEmpty := requestView.InstructionsEmpty
@@ -46,7 +46,7 @@ index fcca7dd1c6eeb3a50bcc6046660039116f1255e1..04194d46af114b89f9ba76cd04f5f13a
  		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
  	}
  	if billingModel != requestedModel {
-@@ -564,6 +568,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
+@@ -585,6 +589,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
  			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
  				IsCodexCLI:                          isCodexCLI,
  				IsCompact:                           isCompactRequest,
