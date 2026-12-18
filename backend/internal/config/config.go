@@ -1059,6 +1059,7 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
+	ResponsesHTTPSamplePercent int `mapstructure:"responses_http_sample_percent"`
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
@@ -2694,6 +2695,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.stream_data_interval_timeout", 180)
 	viper.SetDefault("gateway.non_stream_client_disconnect_timeout", 1800)
 	viper.SetDefault("gateway.stream_keepalive_interval", 10)
+	viper.SetDefault("gateway.responses_http_sample_percent", 1)
 	viper.SetDefault("gateway.image_stream_data_interval_timeout", 900)
 	viper.SetDefault("gateway.image_stream_keepalive_interval", 10)
 	viper.SetDefault("gateway.image_nonstream_keepalive_interval", 0)
@@ -3611,6 +3613,9 @@ func (c *Config) Validate() error {
 	if c.Gateway.NonStreamClientDisconnectTimeout != 0 &&
 		(c.Gateway.NonStreamClientDisconnectTimeout < 30 || c.Gateway.NonStreamClientDisconnectTimeout > 3600) {
 		return fmt.Errorf("gateway.non_stream_client_disconnect_timeout must be 0 or between 30-3600 seconds")
+	}
+	if c.Gateway.ResponsesHTTPSamplePercent < 0 || c.Gateway.ResponsesHTTPSamplePercent > 100 {
+		return fmt.Errorf("gateway.responses_http_sample_percent must be between 0 and 100")
 	}
 	if c.Gateway.StreamKeepaliveInterval < 0 {
 		return fmt.Errorf("gateway.stream_keepalive_interval must be non-negative")
