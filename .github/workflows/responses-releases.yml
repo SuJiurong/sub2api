@@ -1,0 +1,52 @@
+name: Verify official Responses releases
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Official stable release, or blank to discover pending releases'
+        required: false
+        type: string
+permissions: {}
+concurrency:
+  group: responses-releases-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/maintenance/responses-http'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.releases.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_FLOOR: ${{ vars.RESPONSES_RELEASE_FLOOR }}
+          PUBLISH_ENABLED: ${{ vars.RESPONSES_PUBLISH }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e --arg branch "$GITHUB_REF_NAME" '.fork and .default_branch == $branch' >/dev/null
+          matrix=$(python3 maintenance/responses/releases.py)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+  check:
+    needs: discover
+    if: needs.discover.outputs.matrix != '[]'
+    strategy:
+      fail-fast: true
+      matrix:
+        release: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    uses: ./.github/workflows/responses-candidate.yml
+    with:
+      tag: ${{ matrix.release.tag }}
+      sha: ${{ matrix.release.sha }}
+      key: ${{ matrix.release.key }}
+    permissions:
+      contents: read
+      packages: write
